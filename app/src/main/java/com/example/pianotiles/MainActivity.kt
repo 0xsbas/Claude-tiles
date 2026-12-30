@@ -15,16 +15,20 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.LayerDrawable
+import android.content.Context
 import android.content.res.ColorStateList
 import android.view.MotionEvent
 import android.widget.ScrollView
 import android.widget.TextView
 
-private val BG = 0xFF0F1226.toInt()
-private val ROW = 0xFF1D2147.toInt()
-private val MUTED = 0xFF9AA7B4.toInt()
-private val ACCENT = 0xFF5EEAD4.toInt()
+private val BG = 0xFFFFF3E0.toInt()
+private val ROW = 0xFFFFFFFF.toInt()
+private val MUTED = 0xFF7A7291.toInt()
+private val INK = 0xFF2B2440.toInt()
+private val ACCENT = 0xFFFF6B6B.toInt()
 
 class MainActivity : Activity() {
 
@@ -34,12 +38,11 @@ class MainActivity : Activity() {
     private lateinit var songList: LinearLayout
     private val segments = ArrayList<TextView>()
     private val cards = ArrayList<View>()
-    private val bars = ArrayList<ProgressBar>()
     private lateinit var game: GameView
     private val bestViews = ArrayList<TextView>()
     private var audio: AudioOut? = null
 
-    private val speedNames = arrayOf("Easy", "Normal", "Fast")
+    private val speedNames = arrayOf("Chill", "Groovy", "Zippy")
     private val speedMult = floatArrayOf(0.8f, 1f, 1.3f)
     private var speedIdx = 1
 
@@ -48,8 +51,8 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("tiles", MODE_PRIVATE)
         speedIdx = prefs.getInt("speed", 1).coerceIn(0, 2)
         volumeControlStream = AudioManager.STREAM_MUSIC
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
+        window.statusBarColor = INK
+        window.navigationBarColor = INK
 
         root = FrameLayout(this)
         root.setBackgroundColor(BG)
@@ -139,6 +142,11 @@ class MainActivity : Activity() {
         cornerRadius = dp(radius).toFloat()
     }
 
+    private fun chunk(face: Int, lip: Int, radius: Int) =
+        LayerDrawable(arrayOf(round(lip, radius), round(face, radius))).apply {
+            setLayerInset(1, dp(2), dp(2), dp(2), dp(6))
+        }
+
     private fun label(s: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
         text = s
         textSize = size
@@ -146,26 +154,23 @@ class MainActivity : Activity() {
         if (bold) typeface = Typeface.DEFAULT_BOLD
     }
 
+    private val hues = intArrayOf(0xFFFF6B6B.toInt(), 0xFF7B61FF.toInt(), 0xFFFFC145.toInt(), 0xFF2EC4B6.toInt())
+
     private fun buildMenu() {
         menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(BG, 0xFF2A2356.toInt())
-            )
-            setPadding(dp(18), dp(20), dp(18), 0)
+            setBackgroundColor(BG)
+            setPadding(dp(18), dp(18), dp(18), 0)
             fitsSystemWindows = true
         }
-        menu.addView(label("Classic Tiles", 32f, Color.WHITE, true))
-        menu.addView(label("Play the masters, one tile at a time", 14f, MUTED))
+        menu.addView(label("Classic Tiles", 36f, INK).apply { typeface = Typeface.create("sans-serif-black", Typeface.NORMAL) })
+        menu.addView(label("Old masters. Quick fingers.", 14f, MUTED))
+        menu.addView(KeysView(this, hues), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(12) })
 
-        val speeds = LinearLayout(this).apply {
-            background = round(ROW, 22)
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
+        val speeds = LinearLayout(this)
         speedNames.forEachIndexed { i, name ->
-            val seg = label(name, 14f, MUTED, true).apply {
+            val seg = label(name, 15f, INK, true).apply {
                 gravity = Gravity.CENTER
-                setPadding(0, dp(9), 0, dp(9))
                 setOnClickListener {
                     speedIdx = i
                     prefs.edit().putInt("speed", i).apply()
@@ -173,11 +178,11 @@ class MainActivity : Activity() {
                 }
             }
             segments.add(seg)
-            speeds.addView(seg, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            speeds.addView(seg, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(3); rightMargin = dp(3) })
         }
         updateSpeedLabel()
         menu.addView(speeds, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(16)
+            topMargin = dp(14)
             bottomMargin = dp(14)
         })
 
@@ -185,45 +190,38 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 0, 0, dp(24))
         }
-        val hues = intArrayOf(0xFF5EEAD4.toInt(), 0xFFA78BFA.toInt(), 0xFFFBBF24.toInt(), 0xFFFB7185.toInt())
         SONGS.forEachIndexed { i, s ->
+            val hue = hues[i % hues.size]
             val card = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(14), dp(16), dp(14))
-                background = round(ROW, 18)
+                background = chunk(Color.WHITE, hue, 20)
+                setPadding(dp(14), dp(13), dp(14), dp(17))
                 setOnClickListener { startGame(i) }
                 setOnTouchListener { v, e ->
-                    val scale = when (e.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> 0.96f
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 1f
+                    // Cards press down like keys.
+                    val down = when (e.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> dp(4).toFloat()
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 0f
                         else -> null
                     }
-                    if (scale != null) v.animate().scaleX(scale).scaleY(scale).setStartDelay(0).setDuration(110).start()
+                    if (down != null) v.animate().translationY(down).setStartDelay(0).setDuration(80).start()
                     false
                 }
             }
-            val badge = label("\u266A", 20f, BG, true).apply {
+            val badge = label(s.composer.substringAfterLast(' ').take(1), 21f, Color.WHITE).apply {
                 gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(hues[i % hues.size])
-                }
+                typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
+                background = round(hue, 14)
+                rotation = if (i % 2 == 0) -6f else 6f
             }
-            card.addView(badge, LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(14) })
+            card.addView(badge, LinearLayout.LayoutParams(dp(46), dp(46)).apply { rightMargin = dp(14) })
             val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            info.addView(label(s.title, 16f, Color.WHITE, true))
-            info.addView(label("${s.composer}  ·  ${s.notes.size} tiles", 12f, MUTED))
-            val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = s.notes.size
-                progressTintList = ColorStateList.valueOf(hues[i % hues.size])
-                progressBackgroundTintList = ColorStateList.valueOf(0x55FFFFFF)
-            }
-            bars.add(bar)
-            info.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(8)).apply { topMargin = dp(6) })
+            info.addView(label(s.title, 16f, INK, true))
+            info.addView(label(s.composer, 12f, MUTED))
             card.addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val bestTv = label("", 13f, ACCENT, true).apply { setPadding(dp(10), 0, 0, 0) }
-            bestViews.add(bestTv)
-            card.addView(bestTv)
+            val stars = label("", 17f, 0xFFF2A900.toInt()).apply { setPadding(dp(8), 0, 0, 0) }
+            bestViews.add(stars)
+            card.addView(stars)
             cards.add(card)
             songList.addView(card, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(10)
@@ -235,28 +233,50 @@ class MainActivity : Activity() {
     }
 
     private fun updateSpeedLabel() {
+        val colors = intArrayOf(0xFF2EC4B6.toInt(), 0xFF7B61FF.toInt(), 0xFFFF6B6B.toInt())
         segments.forEachIndexed { i, seg ->
             val on = i == speedIdx
-            seg.background = if (on) round(ACCENT, 18) else null
-            seg.setTextColor(if (on) BG else MUTED)
+            seg.background = if (on) chunk(colors[i], INK, 16) else chunk(Color.WHITE, 0xFFD9CDB8.toInt(), 16)
+            seg.setTextColor(if (on) Color.WHITE else INK)
+            seg.setPadding(0, 0, 0, dp(4))
         }
     }
 
     private fun refreshBests() {
         bestViews.forEachIndexed { i, tv ->
-            val total = SONGS[i].notes.size
-            val b = prefs.getInt("best_$i", 0).coerceAtMost(total)
-            tv.text = if (b > 0) "${b * 100 / total}%" else "\u25B6"
-            bars[i].progress = b
+            val percent = prefs.getInt("best_$i", 0) * 100 / SONGS[i].notes.size
+            val earned = if (percent >= 100) 3 else if (percent >= 60) 2 else if (percent >= 25) 1 else 0
+            tv.text = "\u2605".repeat(earned) + "\u2606".repeat(3 - earned)
         }
-        // Cards slide up one after another.
         cards.forEachIndexed { i, card ->
             card.animate().cancel()
-            card.scaleX = 1f
-            card.scaleY = 1f
             card.alpha = 0f
-            card.translationY = dp(24).toFloat()
-            card.animate().alpha(1f).translationY(0f).setStartDelay(40L * minOf(i, 8)).setDuration(280).start()
+            card.translationY = dp(30).toFloat()
+            card.animate().alpha(1f).translationY(0f).setStartDelay(45L * minOf(i, 8)).setDuration(300).start()
         }
+    }
+}
+
+/** A little keyboard where a colored note hops along. */
+private class KeysView(context: Context, private val hues: IntArray) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(canvas: Canvas) {
+        val keys = 14
+        val kw = width / keys.toFloat()
+        val h = height.toFloat()
+        val step = (System.currentTimeMillis() / 260L % 1000L).toInt()
+        val lit = step * 5 % keys
+        for (k in 0 until keys) {
+            paint.color = 0xFF2B2440.toInt()
+            canvas.drawRoundRect(k * kw + 1, 0f, (k + 1) * kw - 1, h, kw / 4, kw / 4, paint)
+            paint.color = if (k == lit) hues[step % hues.size] else Color.WHITE
+            canvas.drawRoundRect(k * kw + 4, 3f, (k + 1) * kw - 4, h - if (k == lit) 4f else 12f, kw / 5, kw / 5, paint)
+        }
+        paint.color = 0xFF2B2440.toInt()
+        for (k in 1 until keys) if (k % 7 != 3 && k % 7 != 0) {
+            canvas.drawRoundRect(k * kw - kw * 0.28f, 0f, k * kw + kw * 0.28f, h * 0.55f, 6f, 6f, paint)
+        }
+        postInvalidateDelayed(260)
     }
 }

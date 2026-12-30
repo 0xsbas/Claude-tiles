@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.*
 import android.view.MotionEvent
 import android.view.View
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -25,8 +26,18 @@ class GameView(context: Context) : View(context) {
     private var cols = IntArray(0)
     private var next = 0
     private var tapTime = LongArray(0)
-    private var bg: Shader? = null
-    private var ink: Shader? = null
+    private class Pop(val x: Float, val y: Float, val born: Long)
+    private var extras: Array<List<Pair<Float, ShortArray>>> = emptyArray()
+    private val pending = ArrayList<Pair<Float, ShortArray>>()
+    private val pops = ArrayList<Pop>()
+    private var holdX = 0f
+    private val ink = 0xFF2B2440.toInt()
+    private val coral = 0xFFFF6B6B.toInt()
+    private val mustard = 0xFFFFC145.toInt()
+    private val teal = 0xFF2EC4B6.toInt()
+    private val violet = 0xFF7B61FF.toInt()
+    private val cream = 0xFFFFF3E0.toInt()
+    private val grey = 0xFF7A7291.toInt()
     private var bonus = 0
     private var scroll = 0f
     private var holdIdx = -1
@@ -49,25 +60,20 @@ class GameView(context: Context) : View(context) {
         index = i; song = s; speedMul = speed; best = bestSoFar
         state = State.LOADING
         val mine = ++token
-        // Hold only where the score itself holds or rests: nothing else starts for
-        // at least two beats and twice the piece's usual note spacing.
-        val usual = s.notes.map { it.dur }.sorted()[s.notes.size / 2]
-        val long = maxOf(2f, usual * 2)
+        val pulse = s.notes.filter { !it.hold }.map { it.dur }.sorted().let { if (it.isEmpty()) 1f else it[it.size / 2] }
         val lengths = FloatArray(s.notes.size) {
-            val d = s.notes[it].dur
-            if (d >= long * 2) 3f else if (d >= long) 2f else 1f
+            val n = s.notes[it]
+            if (n.hold) (n.dur / pulse).coerceIn(2f, 4f) else 1f
         }
         Thread {
-            // One buffer per distinct note, so long pieces don't run out of memory.
             val local = HashMap<Int, ShortArray>()
-            val built = Array(s.notes.size) {
-                val midi = s.notes[it].midi
-                val beats = if (lengths[it] > 1f) 3f else 1f
-                local.getOrPut(midi * 10 + beats.toInt()) { NoteBank.get(midi, beats) }
-            }
+            fun clip(midi: Int, beats: Float) = local.getOrPut(midi * 10 + beats.toInt()) { NoteBank.get(midi, beats) }
+            val built = Array(s.notes.size) { clip(s.notes[it].midi, if (s.notes[it].hold) 3f else 1f) }
+            val under = Array(s.notes.size) { k -> s.notes[k].extras.map { it.first to clip(it.second, 1f) } }
             post {
                 if (mine == token) {
                     clips = built
+                    extras = under
                     len = lengths
                     reset()
                 }
@@ -86,6 +92,8 @@ class GameView(context: Context) : View(context) {
         start = FloatArray(n)
         for (i in 1 until n) start[i] = start[i - 1] + len[i - 1]
         held = FloatArray(n)
+        pending.clear()
+        pops.clear()
         tapTime = LongArray(n)
         // Never the same column twice in a row.
         cols = IntArray(n)
@@ -142,6 +150,11 @@ class GameView(context: Context) : View(context) {
             audio?.play(clips[i])
             tapTime[i] = System.nanoTime()
             next++
+            // The accompaniment under a held note plays on by itself, so the music never stalls.
+            pending.clear()
+            extras[i].forEach { pending.add(scroll + it.first * len[i] to it.second) }
+            pops.add(Pop(x, y, System.nanoTime()))
+            holdX = x
             state = State.PLAYING
             if (len[i] > 1f) {
                 holdIdx = i; holdPointer = pointer; holdY = y
@@ -158,6 +171,10 @@ class GameView(context: Context) : View(context) {
         val n = start.size
         // Gentle ramp: full speed only near the end of a long piece (at least 400 tiles).
         scroll += (2.0f + 3.0f * minOf(1f, next / maxOf(400f, n.toFloat()))) * speedMul * dt
+        while (pending.isNotEmpty() && scroll >= pending[0].first) {
+            audio?.play(pending.removeAt(0).second)
+            if (holdIdx >= 0) pops.add(Pop(holdX, holdY, System.nanoTime()))
+        }
         val h = holdIdx
         if (h >= 0) {
             held[h] = (scroll + (height - holdY) / (height / 4f) - start[h]).coerceIn(0f, len[h])
@@ -171,25 +188,36 @@ class GameView(context: Context) : View(context) {
             scroll = start[next]
             wrong = tileRect(cols[next], start[next], len[next])
             finish(false)
-        } else if (next >= n && holdIdx < 0) finish(true)
+        } else if (next >= n && holdIdx < 0 && pending.isEmpty()) finish(true)
     }
 
-    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        bg = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFFF8F9FF.toInt(), 0xFFDCE1F8.toInt(), Shader.TileMode.CLAMP)
-        ink = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFF363D70.toInt(), 0xFF101226.toInt(), Shader.TileMode.CLAMP)
-    }
-
-    private fun text(c: Canvas, s: String, y: Float, size: Float, color: Int) {
+    private fun text(c: Canvas, s: String, y: Float, size: Float, color: Int, x: Float = width / 2f) {
         paint.color = color
         paint.textSize = width * size
-        c.drawText(s, width / 2f, y, paint)
+        c.drawText(s, x, y, paint)
     }
 
-    private fun box(c: Canvas, r: RectF, color: Int, radius: Float = width * 0.035f, shader: Shader? = null) {
+    /** A rounded block with a darker bottom lip, like a real key. */
+    private fun chunky(c: Canvas, r: RectF, face: Int, lip: Int, depth: Float = width * 0.022f) {
+        val rad = width * 0.045f
+        paint.color = lip
+        c.drawRoundRect(r.left, r.top + depth, r.right, r.bottom, rad, rad, paint)
+        paint.color = face
+        c.drawRoundRect(r.left, r.top, r.right, r.bottom - depth, rad, rad, paint)
+    }
+
+    private fun star(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
+        val path = Path()
+        for (k in 0..9) {
+            val a = Math.PI * (k / 5.0 - 0.5)
+            val d = if (k % 2 == 0) r else r * 0.5f
+            val px = x + (cos(a) * d).toFloat()
+            val py = y + (sin(a) * d).toFloat()
+            if (k == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        path.close()
         paint.color = color
-        paint.shader = shader
-        c.drawRoundRect(r, radius, radius, paint)
-        paint.shader = null
+        c.drawPath(path, paint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -198,101 +226,123 @@ class GameView(context: Context) : View(context) {
         lastNs = now
         val w = width.toFloat()
         val h = height.toFloat()
-        box(canvas, RectF(0f, 0f, w, h), Color.BLACK, 0f, bg)
+        canvas.drawColor(cream)
         if (state == State.IDLE) return
-        val wave = sin((now / 1_000_000L % 100_000L) / 160f)
+        val clock = (now / 1_000_000L % 100_000L) / 160f
+        val hues = intArrayOf(coral, mustard, teal, violet)
         if (state == State.LOADING) {
-            for (k in 0..2) {
-                paint.color = 0xFF363D70.toInt()
-                val bounce = sin((now / 1_000_000L % 100_000L) / 160f - k * 0.9f)
-                canvas.drawCircle(w / 2 + (k - 1) * w * 0.08f, h / 2 - bounce * w * 0.02f, w * 0.022f, paint)
+            for (k in 0..3) {
+                paint.color = hues[k]
+                canvas.drawCircle(w / 2 + (k - 1.5f) * w * 0.09f, h / 2 - sin(clock - k * 0.8f) * w * 0.035f, w * 0.03f, paint)
             }
-            text(canvas, song?.title ?: "", h * 0.58f, 0.045f, 0xFF363D70.toInt())
+            text(canvas, "Tuning up…", h * 0.59f, 0.05f, ink)
             postInvalidateOnAnimation()
             return
         }
         update(dt)
-        paint.color = 0x22363D70
-        for (k in 1..3) canvas.drawRect(w * k / 4 - 1, 0f, w * k / 4 + 1, h, paint)
+        paint.color = 0x102B2440
+        canvas.drawRect(w * 0.25f, 0f, w * 0.5f, h, paint)
+        canvas.drawRect(w * 0.75f, 0f, w, h, paint)
 
-        val gap = w * 0.01f
+        val gap = w * 0.012f
         var i = maxOf(0, next - 8)
         while (i < start.size && start[i] < scroll + 4) {
             val r = tileRect(cols[i], start[i], len[i])
             r.inset(gap, 2f)
+            val cx = r.centerX()
+            val long = len[i] > 1f
             if (i < next && i != holdIdx) {
-                // A tapped tile flashes teal, shrinks a little and settles into a faint ghost.
-                val t = ((now - tapTime[i]) / 2.5e8f).coerceIn(0f, 1f)
-                r.inset(gap * 2 * t, gap * 2 * t)
-                box(canvas, r, ((210 - 170 * t).toInt() shl 24) or 0x2DD4BF)
+                // Pressed keys sink and fade away.
+                val t = ((now - tapTime[i]) / 3e8f).coerceIn(0f, 1f)
+                r.top += w * 0.022f * t
+                chunky(canvas, r, ((220 - 180 * t).toInt() shl 24) or 0x2EC4B6, 0x222EC4B6, w * 0.006f)
             } else {
-                box(canvas, r, Color.BLACK, shader = ink)
-                val cx = r.centerX()
-                if (len[i] > 1f) {
-                    val base = r.bottom - h / 8
-                    box(canvas, RectF(cx - w * 0.008f, r.top + w * 0.04f, cx + w * 0.008f, base), 0x665EEAD4, w * 0.008f)
+                chunky(canvas, r, if (long) coral else ink, if (long) 0xFFC64A50.toInt() else 0xFF120E1E.toInt())
+                paint.color = 0x26FFFFFF
+                canvas.drawRoundRect(r.left + w * 0.03f, r.top + w * 0.025f, r.right - w * 0.03f, r.top + w * 0.045f, w, w, paint)
+                if (long) {
+                    val base = r.bottom - h / 9
+                    paint.color = 0x88FFFFFF.toInt()
+                    var y = r.top + w * 0.11f
+                    while (y < base - w * 0.07f) {
+                        canvas.drawCircle(cx, y, w * 0.01f, paint)
+                        y += w * 0.05f
+                    }
                     if (held[i] > 0f) {
                         val done = tileRect(cols[i], start[i], held[i])
                         done.inset(gap, 2f)
-                        box(canvas, done, 0xCC2DD4BF.toInt())
-                        paint.color = 0x88FFFFFF.toInt()
-                        canvas.drawCircle(cx, done.top, w * (0.035f + 0.008f * wave), paint)
+                        chunky(canvas, done, mustard, 0xFFD9962B.toInt())
+                        paint.color = Color.WHITE
+                        canvas.drawCircle(cx, done.top, w * (0.04f + 0.008f * sin(clock * 1.5f)), paint)
                     } else {
-                        paint.color = 0xFF5EEAD4.toInt()
-                        canvas.drawCircle(cx, base, w * 0.04f, paint)
+                        paint.color = Color.WHITE
+                        canvas.drawCircle(cx, base, w * 0.055f, paint)
+                        text(canvas, "♪", base + w * 0.022f, 0.065f, coral, cx)
                     }
                 }
-                if (i == 0 && state == State.READY) text2(canvas, "TAP", cx, r.centerY() + w * 0.025f, 0.07f + 0.004f * wave)
+                if (i == 0 && state == State.READY) text(canvas, "TAP", r.centerY() + w * 0.025f, 0.07f + 0.005f * sin(clock), Color.WHITE, cx)
             }
             i++
         }
         wrong?.let {
-            if (endTime > 0.5f || sin(endTime * 25f) > -0.3f) box(canvas, it, 0xFFF43F5E.toInt())
+            val shake = sin(endTime * 60f) * w * 0.025f * maxOf(0f, 1f - endTime * 2)
+            chunky(canvas, RectF(it.left + shake, it.top, it.right + shake, it.bottom), 0xFFE5383B.toInt(), 0xFF9E1F22.toInt())
         }
 
-        // Progress bar, then the score on a soft pill so it stays readable over tiles.
-        box(canvas, RectF(w * 0.05f, h * 0.012f, w * 0.95f, h * 0.02f), 0x33363D70, h * 0.004f)
-        val done = next / maxOf(1f, start.size.toFloat())
-        box(canvas, RectF(w * 0.05f, h * 0.012f, w * (0.05f + 0.9f * done), h * 0.02f), 0xFF14B8A6.toInt(), h * 0.004f)
-        val pop = if (next > 0) 1f - ((now - tapTime[next - 1]) / 1.6e8f).coerceIn(0f, 1f) else 0f
-        box(canvas, RectF(w * 0.35f, h * 0.035f, w * 0.65f, h * 0.11f), 0xE6FFFFFF.toInt(), h * 0.04f)
-        text(canvas, "${next + bonus}", h * 0.072f + w * 0.033f, 0.095f * (1f + 0.18f * pop), 0xFF1E2250.toInt())
+        pops.removeAll { now - it.born > 600_000_000L }
+        for ((k, p) in pops.withIndex()) {
+            val t = ((now - p.born) / 6e8f).coerceIn(0f, 1f)
+            val color = ((255 * (1 - t)).toInt() shl 24) or (hues[(k + next) % 4] and 0xFFFFFF)
+            text(canvas, "♪", p.y - t * w * 0.22f, 0.09f, color, p.x + sin(t * 6f) * w * 0.02f)
+        }
 
+        chunky(canvas, RectF(w * 0.06f, h * 0.012f, w * 0.94f, h * 0.03f), Color.WHITE, 0x332B2440, h * 0.003f)
+        paint.color = mustard
+        canvas.drawRoundRect(w * 0.065f, h * 0.0145f, w * (0.065f + 0.87f * next / maxOf(1, start.size)), h * 0.0245f, w, w, paint)
+        val pop = if (next > 0) 1f - ((now - tapTime[next - 1]) / 1.6e8f).coerceIn(0f, 1f) else 0f
+        chunky(canvas, RectF(w * 0.36f, h * 0.042f, w * 0.64f, h * 0.118f), Color.WHITE, 0xFFD9CDB8.toInt())
+        text(canvas, "${next + bonus}", h * 0.075f + w * 0.033f, 0.095f * (1f + 0.2f * pop), ink)
+        if (state == State.PLAYING && next >= 50 && next % 50 < 5) {
+            val words = arrayOf("Nice!", "Lovely!", "Bravo!", "Encore!")
+            text(canvas, words[(next / 50 - 1) % 4], h * 0.17f, 0.085f, hues[(next / 50) % 4])
+        }
         if (state == State.READY) {
-            box(canvas, RectF(w * 0.08f, h * 0.14f, w * 0.92f, h * 0.25f), 0xF2FFFFFF.toInt())
-            text(canvas, song?.title ?: "", h * 0.19f, 0.048f, 0xFF1E2250.toInt())
-            text(canvas, "Tap to start · hold the long tiles", h * 0.225f, 0.035f, 0xFF6B7194.toInt())
+            chunky(canvas, RectF(w * 0.07f, h * 0.15f, w * 0.93f, h * 0.27f), Color.WHITE, violet)
+            text(canvas, song?.title ?: "", h * 0.202f, 0.048f, ink)
+            text(canvas, "Black: tap  ·  Coral: hold", h * 0.242f, 0.038f, grey)
         }
         if ((state == State.LOST || state == State.WON) && endTime > 0.5f) drawResult(canvas, w, h)
         postInvalidateOnAnimation()
     }
 
-    private fun text2(c: Canvas, s: String, x: Float, y: Float, size: Float) {
-        paint.color = Color.WHITE
-        paint.textSize = width * size
-        c.drawText(s, x, y, paint)
-    }
-
     private fun drawResult(canvas: Canvas, w: Float, h: Float) {
         val p = ((endTime - 0.5f) / 0.35f).coerceIn(0f, 1f)
         val ease = 1f - (1f - p) * (1f - p) * (1f - p)
-        canvas.drawColor(((170 * ease).toInt() shl 24) or 0x0F1226)
+        canvas.drawColor(((165 * ease).toInt() shl 24) or 0x2B2440)
         canvas.save()
         canvas.translate(0f, (1f - ease) * h * 0.3f)
-        box(canvas, RectF(w * 0.08f, h * 0.23f, w * 0.92f, h * 0.80f), Color.WHITE, w * 0.07f)
-        val navy = 0xFF1E2250.toInt()
-        val grey = 0xFF6B7194.toInt()
-        text(canvas, if (state == State.WON) "Song complete!" else "Game over", h * 0.31f, 0.075f, navy)
-        text(canvas, song?.title ?: "", h * 0.355f, 0.038f, grey)
-        text(canvas, "${next + bonus}", h * 0.47f, 0.17f, 0xFF14B8A6.toInt())
-        text(canvas, "${next * 100 / maxOf(1, start.size)}% of the piece", h * 0.515f, 0.04f, navy)
-        text(canvas, "Hold bonus +$bonus · Best ${maxOf(best, next)} tiles", h * 0.555f, 0.035f, grey)
-        retry.set(w * 0.18f, h * 0.61f, w * 0.82f, h * 0.68f)
-        menu.set(w * 0.18f, h * 0.70f, w * 0.82f, h * 0.77f)
-        box(canvas, retry, 0xFF14B8A6.toInt(), h * 0.035f)
-        box(canvas, menu, 0xFFEEF0FA.toInt(), h * 0.035f)
-        text(canvas, "Retry", retry.centerY() + w * 0.018f, 0.05f, Color.WHITE)
-        text(canvas, "Menu", menu.centerY() + w * 0.018f, 0.05f, navy)
+        chunky(canvas, RectF(w * 0.08f, h * 0.21f, w * 0.92f, h * 0.81f), cream, violet, w * 0.035f)
+        val percent = next * 100 / maxOf(1, start.size)
+        text(canvas, if (state == State.WON) "Bravo!" else "Oops!", h * 0.285f, 0.11f, ink)
+        text(canvas, song?.title ?: "", h * 0.325f, 0.038f, grey)
+        // Up to three stars, popping in one after another.
+        val earned = if (percent >= 100) 3 else if (percent >= 60) 2 else if (percent >= 25) 1 else 0
+        for (k in 0..2) {
+            val t = ((endTime - 0.85f - k * 0.18f) / 0.25f).coerceIn(0f, 1f)
+            val x = w / 2 + (k - 1) * w * 0.21f
+            val y = h * 0.39f - if (k == 1) w * 0.03f else 0f
+            star(canvas, x, y, w * 0.085f, 0x22000000)
+            if (k < earned && t > 0f) star(canvas, x, y, w * 0.085f * (t + 0.35f * sin(t * 3.1416f)), mustard)
+        }
+        text(canvas, "${next + bonus}", h * 0.50f, 0.16f, coral)
+        text(canvas, "$percent% of the piece  ·  hold bonus +$bonus", h * 0.54f, 0.035f, ink)
+        text(canvas, "Best: ${maxOf(best, next)} tiles", h * 0.575f, 0.035f, grey)
+        retry.set(w * 0.17f, h * 0.61f, w * 0.83f, h * 0.69f)
+        menu.set(w * 0.17f, h * 0.71f, w * 0.83f, h * 0.78f)
+        chunky(canvas, retry, teal, 0xFF1D8F85.toInt())
+        chunky(canvas, menu, Color.WHITE, 0xFFD9CDB8.toInt())
+        text(canvas, "Play again", retry.centerY() + w * 0.012f, 0.052f, Color.WHITE)
+        text(canvas, "Song list", menu.centerY() + w * 0.012f, 0.048f, ink)
         canvas.restore()
     }
 }

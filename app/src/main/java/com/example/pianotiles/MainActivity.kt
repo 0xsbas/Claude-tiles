@@ -17,6 +17,10 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Matrix
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import kotlin.math.sin
 import android.graphics.drawable.LayerDrawable
 import android.content.Context
 import android.content.res.ColorStateList
@@ -163,9 +167,7 @@ class MainActivity : Activity() {
             setPadding(dp(18), dp(18), dp(18), 0)
             fitsSystemWindows = true
         }
-        menu.addView(label("Classic Tiles", 36f, INK).apply { typeface = Typeface.create("sans-serif-black", Typeface.NORMAL) })
-        menu.addView(label("Old masters. Quick fingers.", 14f, MUTED))
-        menu.addView(KeysView(this, hues), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(12) })
+        menu.addView(TitleView(this, hues), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(172)))
 
         val speeds = LinearLayout(this)
         speedNames.forEachIndexed { i, name ->
@@ -257,26 +259,62 @@ class MainActivity : Activity() {
     }
 }
 
-/** A little keyboard where a colored note hops along. */
-private class KeysView(context: Context, private val hues: IntArray) : View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+/** Title banner: bobbing letter tiles above a little keyboard with a hopping colour. */
+private class TitleView(context: Context, private val hues: IntArray) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif-black", Typeface.NORMAL)
+    }
+    private val sky = Matrix()
+    private val banner = LinearGradient(0f, 0f, 0f, 1f, 0xFF9C7BF5.toInt(), 0xFF1B1F5E.toInt(), Shader.TileMode.CLAMP)
 
     override fun onDraw(canvas: Canvas) {
-        val keys = 14
-        val kw = width / keys.toFloat()
+        val w = width.toFloat()
         val h = height.toFloat()
-        val step = (System.currentTimeMillis() / 260L % 1000L).toInt()
+        val time = System.currentTimeMillis() % 1_000_000L
+        sky.setScale(1f, h)
+        banner.setLocalMatrix(sky)
+        paint.color = Color.BLACK
+        paint.shader = banner
+        canvas.drawRoundRect(0f, 0f, w, h, h * 0.16f, h * 0.16f, paint)
+        paint.shader = null
+
+        paint.color = Color.WHITE
+        paint.textSize = h * 0.13f
+        paint.letterSpacing = 0.55f
+        canvas.drawText("CLASSIC", w / 2 + paint.textSize * 0.27f, h * 0.20f, paint)
+        paint.letterSpacing = 0f
+
+        val tw = w * 0.135f
+        val gap = w * 0.025f
+        val th = h * 0.42f
+        var x = (w - 5 * tw - 4 * gap) / 2
+        "TILES".forEachIndexed { k, ch ->
+            val y = h * 0.29f + (if (k % 2 == 0) 0f else h * 0.035f) + sin(time / 420f - k * 0.8f) * h * 0.022f
+            paint.color = hues[k % hues.size]
+            canvas.drawRoundRect(x, y, x + tw, y + th, tw * 0.2f, tw * 0.2f, paint)
+            paint.color = Color.WHITE
+            canvas.drawRoundRect(x, y, x + tw, y + th - h * 0.05f, tw * 0.2f, tw * 0.2f, paint)
+            paint.color = 0xFF1B1F5E.toInt()
+            paint.textSize = th * 0.6f
+            canvas.drawText(ch.toString(), x + tw / 2, y + th * 0.67f, paint)
+            x += tw + gap
+        }
+
+        val keys = 16
+        val left = w * 0.06f
+        val kw = (w - 2 * left) / keys
+        val top = h * 0.81f
+        val step = (time / 260L).toInt()
         val lit = step * 5 % keys
         for (k in 0 until keys) {
-            paint.color = 0xFF2B2440.toInt()
-            canvas.drawRoundRect(k * kw + 1, 0f, (k + 1) * kw - 1, h, kw / 4, kw / 4, paint)
             paint.color = if (k == lit) hues[step % hues.size] else Color.WHITE
-            canvas.drawRoundRect(k * kw + 4, 3f, (k + 1) * kw - 4, h - if (k == lit) 4f else 12f, kw / 5, kw / 5, paint)
+            canvas.drawRoundRect(left + k * kw + 1.5f, top, left + (k + 1) * kw - 1.5f, h * 0.93f, kw * 0.2f, kw * 0.2f, paint)
         }
-        paint.color = 0xFF2B2440.toInt()
+        paint.color = 0xFF14163F.toInt()
         for (k in 1 until keys) if (k % 7 != 3 && k % 7 != 0) {
-            canvas.drawRoundRect(k * kw - kw * 0.28f, 0f, k * kw + kw * 0.28f, h * 0.55f, 6f, 6f, paint)
+            canvas.drawRoundRect(left + k * kw - kw * 0.26f, top, left + k * kw + kw * 0.26f, top + h * 0.065f, 4f, 4f, paint)
         }
-        postInvalidateDelayed(260)
+        postInvalidateDelayed(33)
     }
 }

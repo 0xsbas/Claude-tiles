@@ -31,6 +31,21 @@ class GameView(context: Context) : View(context) {
     private val pending = ArrayList<Pair<Float, ShortArray>>()
     private val pops = ArrayList<Pop>()
     private var holdX = 0f
+    private val matrix = Matrix()
+    // Top and bottom colours; the game drifts from one pair to the next every 120 tiles.
+    private val palette = arrayOf(
+        intArrayOf(0xFFB9A2FF.toInt(), 0xFF1B1F5E.toInt()),
+        intArrayOf(0xFFFF9ECB.toInt(), 0xFF45135F.toInt()),
+        intArrayOf(0xFFFFB38A.toInt(), 0xFF7A1F4B.toInt()),
+        intArrayOf(0xFF7FE0C3.toInt(), 0xFF0E4A5C.toInt()),
+        intArrayOf(0xFF8FC9FF.toInt(), 0xFF142A6E.toInt())
+    )
+
+    private fun mix(a: Int, b: Int, t: Float) = Color.rgb(
+        (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt(),
+        (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt(),
+        (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt()
+    )
     private val ink = 0xFF2B2440.toInt()
     private val coral = 0xFFFF6B6B.toInt()
     private val mustard = 0xFFFFC145.toInt()
@@ -198,12 +213,14 @@ class GameView(context: Context) : View(context) {
     }
 
     /** A rounded block with a darker bottom lip, like a real key. */
-    private fun chunky(c: Canvas, r: RectF, face: Int, lip: Int, depth: Float = width * 0.022f) {
+    private fun chunky(c: Canvas, r: RectF, face: Int, lip: Int, depth: Float = width * 0.022f, shader: Shader? = null) {
         val rad = width * 0.045f
         paint.color = lip
         c.drawRoundRect(r.left, r.top + depth, r.right, r.bottom, rad, rad, paint)
         paint.color = face
+        paint.shader = shader
         c.drawRoundRect(r.left, r.top, r.right, r.bottom - depth, rad, rad, paint)
+        paint.shader = null
     }
 
     private fun star(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
@@ -240,6 +257,17 @@ class GameView(context: Context) : View(context) {
             return
         }
         update(dt)
+        val stage = next / 120f
+        val a = stage.toInt()
+        val from = palette[a % palette.size]
+        val to = palette[(a + 1) % palette.size]
+        val hi = mix(from[0], to[0], stage - a)
+        val lo = mix(from[1], to[1], stage - a)
+        paint.color = Color.BLACK
+        paint.shader = LinearGradient(0f, 0f, 0f, h, mix(hi, Color.WHITE, 0.82f), mix(lo, Color.WHITE, 0.68f), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
+        val tileShader = LinearGradient(0f, 0f, 0f, 1f, hi, lo, Shader.TileMode.CLAMP)
         paint.color = 0x102B2440
         canvas.drawRect(w * 0.25f, 0f, w * 0.5f, h, paint)
         canvas.drawRect(w * 0.75f, 0f, w, h, paint)
@@ -255,29 +283,28 @@ class GameView(context: Context) : View(context) {
                 // Pressed keys sink and fade away.
                 val t = ((now - tapTime[i]) / 3e8f).coerceIn(0f, 1f)
                 r.top += w * 0.022f * t
-                chunky(canvas, r, ((220 - 180 * t).toInt() shl 24) or 0x2EC4B6, 0x222EC4B6, w * 0.006f)
+                chunky(canvas, r, ((220 - 180 * t).toInt() shl 24) or (hi and 0xFFFFFF), 0x22000000, w * 0.006f)
             } else {
-                chunky(canvas, r, if (long) coral else ink, if (long) 0xFFC64A50.toInt() else 0xFF120E1E.toInt())
+                matrix.setScale(1f, r.height())
+                matrix.postTranslate(0f, r.top)
+                tileShader.setLocalMatrix(matrix)
+                chunky(canvas, r, Color.BLACK, mix(lo, Color.BLACK, 0.45f), shader = tileShader)
                 paint.color = 0x26FFFFFF
                 canvas.drawRoundRect(r.left + w * 0.03f, r.top + w * 0.025f, r.right - w * 0.03f, r.top + w * 0.045f, w, w, paint)
                 if (long) {
                     val base = r.bottom - h / 9
-                    paint.color = 0x88FFFFFF.toInt()
-                    var y = r.top + w * 0.11f
-                    while (y < base - w * 0.07f) {
-                        canvas.drawCircle(cx, y, w * 0.01f, paint)
-                        y += w * 0.05f
-                    }
+                    paint.color = 0xB3FFFFFF.toInt()
+                    canvas.drawRoundRect(cx - w * 0.007f, r.top + w * 0.08f, cx + w * 0.007f, base, w, w, paint)
                     if (held[i] > 0f) {
                         val done = tileRect(cols[i], start[i], held[i])
                         done.inset(gap, 2f)
-                        chunky(canvas, done, mustard, 0xFFD9962B.toInt())
+                        chunky(canvas, done, 0x73FFFFFF, 0x00000000)
                         paint.color = Color.WHITE
                         canvas.drawCircle(cx, done.top, w * (0.04f + 0.008f * sin(clock * 1.5f)), paint)
                     } else {
                         paint.color = Color.WHITE
                         canvas.drawCircle(cx, base, w * 0.055f, paint)
-                        text(canvas, "♪", base + w * 0.022f, 0.065f, coral, cx)
+                        text(canvas, "♪", base + w * 0.022f, 0.065f, lo, cx)
                     }
                 }
                 if (i == 0 && state == State.READY) text(canvas, "TAP", r.centerY() + w * 0.025f, 0.07f + 0.005f * sin(clock), Color.WHITE, cx)
@@ -297,7 +324,7 @@ class GameView(context: Context) : View(context) {
         }
 
         chunky(canvas, RectF(w * 0.06f, h * 0.012f, w * 0.94f, h * 0.03f), Color.WHITE, 0x332B2440, h * 0.003f)
-        paint.color = mustard
+        paint.color = mix(hi, lo, 0.35f)
         canvas.drawRoundRect(w * 0.065f, h * 0.0145f, w * (0.065f + 0.87f * next / maxOf(1, start.size)), h * 0.0245f, w, w, paint)
         val pop = if (next > 0) 1f - ((now - tapTime[next - 1]) / 1.6e8f).coerceIn(0f, 1f) else 0f
         chunky(canvas, RectF(w * 0.36f, h * 0.042f, w * 0.64f, h * 0.118f), Color.WHITE, 0xFFD9CDB8.toInt())
@@ -309,7 +336,7 @@ class GameView(context: Context) : View(context) {
         if (state == State.READY) {
             chunky(canvas, RectF(w * 0.07f, h * 0.15f, w * 0.93f, h * 0.27f), Color.WHITE, violet)
             text(canvas, song?.title ?: "", h * 0.202f, 0.048f, ink)
-            text(canvas, "Black: tap  ·  Coral: hold", h * 0.242f, 0.038f, grey)
+            text(canvas, "Tap tiles  ·  hold the lined ones", h * 0.242f, 0.038f, grey)
         }
         if ((state == State.LOST || state == State.WON) && endTime > 0.5f) drawResult(canvas, w, h)
         postInvalidateOnAnimation()

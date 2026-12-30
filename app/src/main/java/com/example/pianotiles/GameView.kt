@@ -32,14 +32,23 @@ class GameView(context: Context) : View(context) {
     private val pops = ArrayList<Pop>()
     private var holdX = 0f
     private val matrix = Matrix()
-    // Top and bottom colours; the game drifts from one pair to the next every 120 tiles.
-    private val palette = arrayOf(
-        intArrayOf(0xFFB9A2FF.toInt(), 0xFF1B1F5E.toInt()),
-        intArrayOf(0xFFFF9ECB.toInt(), 0xFF45135F.toInt()),
-        intArrayOf(0xFFFFB38A.toInt(), 0xFF7A1F4B.toInt()),
-        intArrayOf(0xFF7FE0C3.toInt(), 0xFF0E4A5C.toInt()),
-        intArrayOf(0xFF8FC9FF.toInt(), 0xFF142A6E.toInt())
+    // Each song has its own family of three top/bottom colour pairs that it drifts through.
+    private val schemes = arrayOf(
+        intArrayOf(0xFF9F86F5.toInt(), 0xFF1B1F5E.toInt(), 0xFF7E9BFF.toInt(), 0xFF1E1A6B.toInt(), 0xFFB57BEA.toInt(), 0xFF2C1257.toInt()),
+        intArrayOf(0xFFF2955C.toInt(), 0xFF6E1C45.toInt(), 0xFFEE6B6E.toInt(), 0xFF4C1650.toInt(), 0xFFE0A33B.toInt(), 0xFF7A2E1D.toInt()),
+        intArrayOf(0xFF2FB7C4.toInt(), 0xFF0B3F55.toInt(), 0xFF4C9BF0.toInt(), 0xFF142A6E.toInt(), 0xFF35B89A.toInt(), 0xFF0E2F52.toInt()),
+        intArrayOf(0xFF5DBB63.toInt(), 0xFF124230.toInt(), 0xFF34B38A.toInt(), 0xFF0D3B45.toInt(), 0xFF8DAA3C.toInt(), 0xFF2E3B14.toInt()),
+        intArrayOf(0xFFF0679E.toInt(), 0xFF4A1248.toInt(), 0xFFE2557A.toInt(), 0xFF5E0F2B.toInt(), 0xFFC65BD0.toInt(), 0xFF3B1470.toInt()),
+        intArrayOf(0xFFF08C3A.toInt(), 0xFF6B1620.toInt(), 0xFFE55B4D.toInt(), 0xFF47102F.toInt(), 0xFFD9777F.toInt(), 0xFF571A33.toInt()),
+        intArrayOf(0xFF4FC3E8.toInt(), 0xFF101B4A.toInt(), 0xFF6F8CF5.toInt(), 0xFF131238.toInt(), 0xFFA08BE8.toInt(), 0xFF1D1B3C.toInt())
     )
+    private var holdVoice: AudioOut.Voice? = null
+
+    /** Ends a hold early and damps its note. */
+    private fun letGo() {
+        if (holdIdx >= 0) holdVoice?.damped = true
+        holdIdx = -1
+    }
 
     private fun mix(a: Int, b: Int, t: Float) = Color.rgb(
         (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt(),
@@ -143,8 +152,8 @@ class GameView(context: Context) : View(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> tap(e.getX(i), e.getY(i), e.getPointerId(i))
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP ->
-                if (e.getPointerId(i) == holdPointer) holdIdx = -1
-            MotionEvent.ACTION_CANCEL -> holdIdx = -1
+                if (e.getPointerId(i) == holdPointer) letGo()
+            MotionEvent.ACTION_CANCEL -> letGo()
         }
         return true
     }
@@ -162,7 +171,7 @@ class GameView(context: Context) : View(context) {
         while (i < start.size && u >= start[i] + len[i]) i++
         if (i < next || i >= start.size) return
         if (i == next && cols[i] == col) {
-            audio?.play(clips[i])
+            val voice = audio?.play(clips[i])
             tapTime[i] = System.nanoTime()
             next++
             // The accompaniment under a held note plays on by itself, so the music never stalls.
@@ -172,7 +181,7 @@ class GameView(context: Context) : View(context) {
             holdX = x
             state = State.PLAYING
             if (len[i] > 1f) {
-                holdIdx = i; holdPointer = pointer; holdY = y
+                holdIdx = i; holdPointer = pointer; holdY = y; holdVoice = voice
             }
         } else if (cols[i] != col && state == State.PLAYING) {
             wrong = tileRect(col, start[i], 1f)
@@ -259,16 +268,14 @@ class GameView(context: Context) : View(context) {
         update(dt)
         val stage = next / 120f
         val a = stage.toInt()
-        val from = palette[a % palette.size]
-        val to = palette[(a + 1) % palette.size]
-        val hi = mix(from[0], to[0], stage - a)
-        val lo = mix(from[1], to[1], stage - a)
-        paint.color = Color.BLACK
-        paint.shader = LinearGradient(0f, 0f, 0f, h, mix(hi, Color.WHITE, 0.82f), mix(lo, Color.WHITE, 0.68f), Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, w, h, paint)
-        paint.shader = null
+        val scheme = schemes[index % schemes.size]
+        val p = a % 3 * 2
+        val q = (a + 1) % 3 * 2
+        val hi = mix(scheme[p], scheme[q], stage - a)
+        val lo = mix(scheme[p + 1], scheme[q + 1], stage - a)
+        canvas.drawColor(0xFFFCFBF9.toInt()) // the same clean, light backdrop for every song
         val tileShader = LinearGradient(0f, 0f, 0f, 1f, hi, lo, Shader.TileMode.CLAMP)
-        paint.color = 0x102B2440
+        paint.color = 0x09000000
         canvas.drawRect(w * 0.25f, 0f, w * 0.5f, h, paint)
         canvas.drawRect(w * 0.75f, 0f, w, h, paint)
 

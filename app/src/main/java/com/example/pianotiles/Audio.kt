@@ -84,8 +84,11 @@ object NoteBank {
 
 /** Tiny low-latency mixer: a background thread streams all active notes to one AudioTrack. */
 class AudioOut {
-    private class Voice(val data: ShortArray) {
+    class Voice(val data: ShortArray) {
         var pos = 0
+        var gain = 1f
+        @Volatile
+        var damped = false
     }
 
     private val pending = ConcurrentLinkedQueue<Voice>()
@@ -125,8 +128,9 @@ class AudioOut {
         }
     }
 
-    fun play(clip: ShortArray) {
-        if (track != null) pending.add(Voice(clip))
+    fun play(clip: ShortArray): Voice? {
+        if (track == null) return null
+        return Voice(clip).also { pending.add(it) }
     }
 
     fun release() {
@@ -155,9 +159,13 @@ class AudioOut {
                 while (k < active.size) {
                     val v = active[k]
                     val n = minOf(CHUNK, v.data.size - v.pos)
-                    for (j in 0 until n) mix[j] = mix[j] + v.data[v.pos + j].toInt()
+                    for (j in 0 until n) {
+                        // a released hold dies away quickly, like lifting a piano key
+                        if (v.damped) v.gain *= 0.999f
+                        mix[j] = mix[j] + (v.data[v.pos + j] * v.gain).toInt()
+                    }
                     v.pos += n
-                    if (v.pos >= v.data.size) active.removeAt(k) else k++
+                    if (v.pos >= v.data.size || v.gain < 0.01f) active.removeAt(k) else k++
                 }
                 for (j in 0 until CHUNK) {
                     val s = mix[j]
